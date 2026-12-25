@@ -1,5 +1,7 @@
 """Observability helpers: optional Sentry, OpenTelemetry, and p95 latency tracking."""
 
+from __future__ import annotations
+
 import os
 import threading
 from collections import deque

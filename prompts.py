@@ -1,5 +1,7 @@
 """Prompt templates for HireX interview question generation."""
 
+from __future__ import annotations
+
 
 def get_intro_prompt() -> str:
     """Return the welcome message shown on the landing step."""

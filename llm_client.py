@@ -1,5 +1,7 @@
 """Groq LLM API client with connection pooling, retries, circuit breaker, and caching."""
 
+from __future__ import annotations
+
 import os
 import threading
 import time
