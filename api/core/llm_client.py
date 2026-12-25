@@ -19,10 +19,10 @@ from api.core.observability import latency_tracker
 logger = get_logger("hirex.llm")
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_MODEL = "openai/gpt-oss-120b"
 AVAILABLE_MODELS = [
-    "llama-3.3-70b-versatile",
-    "llama-3.1-8b-instant",
+    "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b",
 ]
 TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
 

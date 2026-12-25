@@ -20,6 +20,13 @@ jobs:
           python-version: "3.11"
           cache: "pip"
 
+      # Mirrors Vercel: the API must import with requirements.txt alone.
+      - name: Check API imports with runtime dependencies only
+        run: |
+          python -m venv /tmp/runtime
+          /tmp/runtime/bin/pip install -r requirements.txt
+          /tmp/runtime/bin/python -c "import api.index"
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip

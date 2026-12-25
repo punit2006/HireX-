@@ -7,7 +7,7 @@ HireX is a production-ready, AI-powered Streamlit application that generates tai
 ## 🔧 Features
 
 - **Validated Candidate Intake**: Inline field-level validation for name, email, phone, experience, role, and tech stack
-- **5 Tailored Coding Questions**: Generated via Groq LLaMA 3 (`llama-3.3-70b-versatile` / `llama-3.1-8b-instant`)
+- **5 Tailored Coding Questions**: Generated via Groq (`openai/gpt-oss-120b` / `openai/gpt-oss-20b`)
 - **On-Demand Solutions & Thinking Questions**: Detailed code + explanations and 5 open-ended engineering judgment questions
 - **Markdown Export**: One-click download of the complete interview pack (`.md`)
 - **Theme & UX Polish**: Auto/Light/Dark mode, skeleton loaders, toast notifications, and **Undo Reset** session recovery

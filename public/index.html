@@ -155,8 +155,8 @@
         <div class="field">
           <label for="model-select">Groq Model</label>
           <select id="model-select">
-            <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile</option>
-            <option value="llama-3.1-8b-instant">llama-3.1-8b-instant</option>
+            <option value="openai/gpt-oss-120b">openai/gpt-oss-120b</option>
+            <option value="openai/gpt-oss-20b">openai/gpt-oss-20b</option>
           </select>
         </div>
         <div class="field">
@@ -322,6 +322,15 @@
       return headers;
     }
 
+    // A crashed function returns plain text, not JSON. Show the real status.
+    async function readJson(res) {
+      try {
+        return await res.json();
+      } catch {
+        return { detail: `Server error (HTTP ${res.status}). Check the server logs.` };
+      }
+    }
+
     async function loadConfig() {
       try {
         const res = await fetch("/api/config");
@@ -379,7 +388,7 @@
         const res = await fetch("/api/questions", {
           method: "POST", headers: getHeaders(), body: JSON.stringify(payload)
         });
-        const data = await res.json();
+        const data = await readJson(res);
         if (!res.ok) {
           if (data.detail && data.detail.field_errors) {
             Object.entries(data.detail.field_errors).forEach(([k, v]) => {
@@ -426,7 +435,7 @@
             bypass_cache: $("bypass-cache").checked
           })
         });
-        const data = await res.json();
+        const data = await readJson(res);
         if (!res.ok) {
           showToast(data.detail || "Failed to generate solutions.", "error");
           $("btn-solutions").disabled = false;
@@ -459,7 +468,7 @@
             bypass_cache: $("bypass-cache").checked
           })
         });
-        const data = await res.json();
+        const data = await readJson(res);
         if (!res.ok) {
           showToast(data.detail || "Failed to generate thinking questions.", "error");
           $("btn-thinking").disabled = false;

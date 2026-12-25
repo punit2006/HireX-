@@ -12,6 +12,8 @@ from api.core.logging_config import redact_sensitive
 from api.core.observability import LatencyTracker
 from api.core.rate_limiter import RateLimitExceeded, SlidingWindowRateLimiter
 
+ROOT = Path(__file__).resolve().parent.parent
+
 
 class TestPrompts:
     def test_intro_and_info_prompts_non_empty(self):
@@ -196,19 +198,31 @@ class TestAppIntegration:
         assert not at.exception
         assert at.session_state["step"] == 1
 
-        # Submit invalid form -> stays on Step 1 with inline errors
-        by_label(at.text_input, "Full Name").input("Alex").run()
-        by_label(at.text_input, "Email").input("invalid-email").run()
-        by_label(at.button, "Generate Interview Questions").click().run()
-        assert at.session_state["step"] == 1
-        assert len(at.error) >= 2
+        # Fill the form, then submit once, as a browser does. Do not call run()
+        # between inputs: unsubmitted form values may not survive a rerun.
+        def submit(**values):
+            by_label(at.text_input, "Full Name").input(values["name"])
+            by_label(at.text_input, "Email").input(values["email"])
+            by_label(at.text_input, "Desired Position").input(values["position"])
+            by_label(at.text_area, "Tech Stack").input(values["tech_stack"])
+            by_label(at.button, "Generate Interview Questions").click().run()
 
-        # Fill all required fields and submit -> transitions to Step 2
-        by_label(at.text_input, "Full Name").input("Alex").run()
-        by_label(at.text_input, "Email").input("alex@example.com").run()
-        by_label(at.text_input, "Desired Position").input("Backend Engineer").run()
-        by_label(at.text_area, "Tech Stack").input("Python, FastAPI, Redis").run()
-        by_label(at.button, "Generate Interview Questions").click().run()
+        valid = {
+            "name": "Alex",
+            "email": "alex@example.com",
+            "position": "Backend Engineer",
+            "tech_stack": "Python, FastAPI, Redis",
+        }
+
+        # An invalid email is the only error, and the form stays on Step 1
+        submit(**{**valid, "email": "invalid-email"})
+        assert at.session_state["step"] == 1
+        assert [e.value for e in at.error] == [
+            "Enter a valid email address (e.g., alex@example.com)."
+        ]
+
+        # A valid form moves to Step 2
+        submit(**valid)
         assert not at.exception
         assert not [e.value for e in at.error]
         assert at.session_state["step"] == 2
@@ -297,3 +311,35 @@ class TestVercelAPIIntegration:
         )
         assert status == 200
         assert "thinking_questions" in think
+
+    @pytest.mark.parametrize("experience", ["two", None, -1, 51])
+    def test_api_rejects_bad_experience(self, experience):
+        import json
+
+        from api.index import handle_api_request
+
+        body = {
+            "name": "Alex",
+            "email": "alex@example.com",
+            "tech_stack": "Python",
+            "questions": "1. Test",
+            "experience": experience,
+        }
+        for path in ("/api/questions", "/api/solutions", "/api/thinking"):
+            status, _, _ = handle_api_request(
+                "POST", path, {}, json.dumps(body).encode()
+            )
+            assert status == 422
+
+
+class TestDeploymentConfig:
+    def test_no_pyproject_without_dependencies(self):
+        """Vercel installs from pyproject.toml, if present, over requirements.txt."""
+        pyproject = ROOT / "pyproject.toml"
+        if pyproject.exists():
+            assert "dependencies = [" in pyproject.read_text(encoding="utf-8")
+
+    def test_runtime_requirements_cover_api_imports(self):
+        text = (ROOT / "requirements.txt").read_text(encoding="utf-8")
+        assert "requests" in text
+        assert "python-dotenv" in text

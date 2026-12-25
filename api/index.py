@@ -72,6 +72,15 @@ def _validate_candidate(body: dict[str, Any]) -> dict[str, str]:
     return errors
 
 
+def _parse_experience(value: Any) -> Optional[int]:
+    """Return years of experience as an int from 0 to 50, or None if invalid."""
+    try:
+        years = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return years if 0 <= years <= 50 else None
+
+
 def _run_llm(
     client_id: str,
     prompt: str,
@@ -168,6 +177,9 @@ def handle_api_request(
         str(body.get("model") or "") or os.getenv("GROQ_MODEL") or DEFAULT_MODEL
     ).strip()
     bypass_cache = bool(body.get("bypass_cache", False))
+    experience = _parse_experience(body.get("experience", 2))
+    if experience is None:
+        return 422, {"detail": "experience must be a number from 0 to 50."}, {}
 
     if path == "/api/questions":
         errors = _validate_candidate(body)
@@ -175,7 +187,6 @@ def handle_api_request(
             return 422, {"detail": {"field_errors": errors}}, {}
 
         tech_stack = str(body["tech_stack"]).strip()
-        experience = int(body.get("experience", 2))
         position = str(body.get("position", "")).strip()
         prompt = generate_question_only_prompt(tech_stack, experience, position)
         cache_key = response_cache.make_key(
@@ -203,7 +214,6 @@ def handle_api_request(
         if not tech_stack or not questions:
             return 422, {"detail": "tech_stack and questions are required."}, {}
 
-        experience = int(body.get("experience", 2))
         position = str(body.get("position", "")).strip()
         prompt = generate_solution_only_prompt(
             tech_stack, experience, questions, position
@@ -234,7 +244,6 @@ def handle_api_request(
         if not tech_stack:
             return 422, {"detail": "tech_stack is required."}, {}
 
-        experience = int(body.get("experience", 2))
         position = str(body.get("position", "")).strip()
         prompt = generate_thinking_prompt(tech_stack, experience, position)
         cache_key = response_cache.make_key(
