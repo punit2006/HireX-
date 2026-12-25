@@ -180,6 +180,9 @@ class TestAppIntegration:
         mock_session.post.return_value = mock_response
         mock_get_session.return_value = mock_session
 
+        def by_label(widgets, text):
+            return next(w for w in widgets if text in w.label)
+
         # Step 0: Welcome
         app_path = Path(__file__).resolve().parent.parent / "app.py"
         at = AppTest.from_file(str(app_path)).run()
@@ -187,22 +190,22 @@ class TestAppIntegration:
         assert at.session_state["step"] == 0
 
         # Transition to Step 1
-        at.button[0].click().run()
+        by_label(at.button, "🚀 Start").click().run()
         assert not at.exception
         assert at.session_state["step"] == 1
 
         # Submit invalid form -> stays on Step 1 with inline errors
-        at.text_input[0].input("Alex").run()
-        at.text_input[1].input("invalid-email").run()
-        at.button[0].click().run()
+        by_label(at.text_input, "Full Name").input("Alex").run()
+        by_label(at.text_input, "Email").input("invalid-email").run()
+        by_label(at.button, "Generate Interview Questions").click().run()
         assert at.session_state["step"] == 1
         assert len(at.error) >= 2
 
         # Fill valid form and submit -> transitions to Step 2
-        at.text_input[1].input("alex@example.com").run()
-        at.text_input[3].input("Backend Engineer").run()
-        at.text_area[0].input("Python, FastAPI, Redis").run()
-        at.button[0].click().run()
+        by_label(at.text_input, "Email").input("alex@example.com").run()
+        by_label(at.text_input, "Desired Position").input("Backend Engineer").run()
+        by_label(at.text_area, "Tech Stack").input("Python, FastAPI, Redis").run()
+        by_label(at.button, "Generate Interview Questions").click().run()
         assert not at.exception
         assert at.session_state["step"] == 2
         assert "Implement LRU cache" in at.session_state["questions"]
