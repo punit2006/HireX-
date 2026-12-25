@@ -9,7 +9,7 @@ import sys
 from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 if ROOT_DIR not in sys.path:
@@ -127,7 +127,13 @@ def handle_api_request(
     client_ip: str = "anonymous",
 ) -> tuple[int, dict[str, Any], dict[str, str]]:
     """Pure request router for HireX API (used by Vercel handler and tests)."""
-    path = urlparse(raw_path).path.rstrip("/")
+    url = urlparse(raw_path)
+    path = url.path.rstrip("/")
+    # Vercel may pass the rewrite destination instead of the requested URL, so
+    # vercel.json also sends the route name in the query string.
+    if path in {"/api/index", "/api/index.py"}:
+        route = parse_qs(url.query).get("route", [""])[0]
+        path = f"/api/{route}"
     lower_headers = {k.lower(): v for k, v in headers.items()}
 
     if method == "GET":

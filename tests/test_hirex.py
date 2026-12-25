@@ -333,6 +333,25 @@ class TestVercelAPIIntegration:
 
 
 class TestDeploymentConfig:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/api/health",
+            "/api/index?route=health",
+            "/api/index.py?route=health",
+        ],
+    )
+    def test_routes_resolve_before_and_after_rewrite(self, path):
+        from api.index import handle_api_request
+
+        status, body, _ = handle_api_request("GET", path, {})
+        assert status == 200
+        assert body["status"] == "ok"
+
+    def test_rewrite_passes_route_name(self):
+        config = (ROOT / "vercel.json").read_text(encoding="utf-8")
+        assert "/api/index.py?route=:route" in config
+
     def test_no_pyproject_without_dependencies(self):
         """Vercel installs from pyproject.toml, if present, over requirements.txt."""
         pyproject = ROOT / "pyproject.toml"
