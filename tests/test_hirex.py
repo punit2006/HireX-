@@ -1,5 +1,6 @@
 """Unit and integration tests for HireX."""
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -180,7 +181,8 @@ class TestAppIntegration:
         mock_get_session.return_value = mock_session
 
         # Step 0: Welcome
-        at = AppTest.from_file("app.py").run()
+        app_path = Path(__file__).resolve().parent.parent / "app.py"
+        at = AppTest.from_file(str(app_path)).run()
         assert not at.exception
         assert at.session_state["step"] == 0
 
