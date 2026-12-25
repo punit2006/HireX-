@@ -8,23 +8,23 @@ import uuid
 import streamlit as st
 from dotenv import load_dotenv
 
-from cache import response_cache
-from feature_flags import (
+from api.core.cache import response_cache
+from api.core.feature_flags import (
     is_markdown_export_enabled,
     is_rate_limit_enabled,
     is_thinking_questions_enabled,
 )
-from llm_client import AVAILABLE_MODELS, DEFAULT_MODEL, LLMError, query_llm
-from logging_config import get_logger
-from observability import init_observability, latency_tracker
-from prompts import (
+from api.core.llm_client import AVAILABLE_MODELS, DEFAULT_MODEL, LLMError, query_llm
+from api.core.logging_config import get_logger
+from api.core.observability import init_observability, latency_tracker
+from api.core.prompts import (
     generate_question_only_prompt,
     generate_solution_only_prompt,
     generate_thinking_prompt,
     get_info_prompt,
     get_intro_prompt,
 )
-from rate_limiter import RateLimitExceeded, rate_limiter
+from api.core.rate_limiter import RateLimitExceeded, rate_limiter
 
 load_dotenv()
 init_observability()

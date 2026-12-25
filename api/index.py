@@ -17,27 +17,27 @@ ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
 
-from cache import response_cache  # noqa: E402
-from feature_flags import (  # noqa: E402
+from api.core.cache import response_cache  # noqa: E402
+from api.core.feature_flags import (  # noqa: E402
     is_markdown_export_enabled,
     is_rate_limit_enabled,
     is_thinking_questions_enabled,
 )
-from llm_client import (  # noqa: E402
+from api.core.llm_client import (  # noqa: E402
     AVAILABLE_MODELS,
     DEFAULT_MODEL,
     CircuitBreakerOpenError,
     LLMError,
     query_llm,
 )
-from logging_config import get_logger, new_request_id  # noqa: E402
-from observability import init_observability, latency_tracker  # noqa: E402
-from prompts import (  # noqa: E402
+from api.core.logging_config import get_logger, new_request_id  # noqa: E402
+from api.core.observability import init_observability, latency_tracker  # noqa: E402
+from api.core.prompts import (  # noqa: E402
     generate_question_only_prompt,
     generate_solution_only_prompt,
     generate_thinking_prompt,
 )
-from rate_limiter import RateLimitExceeded, rate_limiter  # noqa: E402
+from api.core.rate_limiter import RateLimitExceeded, rate_limiter  # noqa: E402
 
 load_dotenv()
 init_observability()

@@ -6,7 +6,7 @@ import threading
 import time
 from typing import Optional
 
-from logging_config import get_logger
+from api.core.logging_config import get_logger
 
 logger = get_logger("hirex.cache")
 

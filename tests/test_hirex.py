@@ -6,12 +6,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 import requests
 
-import llm_client
-import prompts
-from cache import ResponseCache
-from logging_config import redact_sensitive
-from observability import LatencyTracker
-from rate_limiter import RateLimitExceeded, SlidingWindowRateLimiter
+from api.core import llm_client, prompts
+from api.core.cache import ResponseCache
+from api.core.logging_config import redact_sensitive
+from api.core.observability import LatencyTracker
+from api.core.rate_limiter import RateLimitExceeded, SlidingWindowRateLimiter
 
 
 class TestPrompts:
@@ -64,7 +63,7 @@ class TestLLMClient:
         with pytest.raises(llm_client.LLMError, match="Missing Groq API key"):
             llm_client.resolve_api_key()
 
-    @patch("llm_client.get_http_session")
+    @patch("api.core.llm_client.get_http_session")
     def test_query_llm_success_and_cache_hit(self, mock_get_session, monkeypatch):
         monkeypatch.setenv("GROQ_API_KEY", "test_key")
         mock_response = MagicMock()
@@ -89,7 +88,7 @@ class TestLLMClient:
         assert cached == "1. **Question:** Test?"
         assert mock_session.post.call_count == 1
 
-    @patch("llm_client.get_http_session")
+    @patch("api.core.llm_client.get_http_session")
     def test_query_llm_http_error(self, mock_get_session, monkeypatch):
         monkeypatch.setenv("GROQ_API_KEY", "bad_key")
         mock_response = MagicMock()
@@ -105,8 +104,8 @@ class TestLLMClient:
         with pytest.raises(llm_client.LLMError, match="401.*Invalid API Key"):
             llm_client.query_llm("Hello")
 
-    @patch("llm_client.time.sleep", return_value=None)
-    @patch("llm_client.get_http_session")
+    @patch("api.core.llm_client.time.sleep", return_value=None)
+    @patch("api.core.llm_client.get_http_session")
     def test_query_llm_circuit_breaker_opens(
         self, mock_get_session, _mock_sleep, monkeypatch
     ):
@@ -142,7 +141,10 @@ class TestCacheRateLimiterAndObservability:
         assert exc.value.retry_after_seconds >= 1
 
     def test_log_redaction_masks_secrets_and_emails(self):
-        raw = "Authorization: Bearer abc.def.ghi key=gsk_1234567890abcdef user=alex@example.com"
+        raw = (
+            "Authorization: Bearer abc.def.ghi "
+            "key=gsk_1234567890abcdef user=alex@example.com"
+        )
         masked = redact_sensitive(raw)
         assert "abc.def.ghi" not in masked
         assert "gsk_1234567890abcdef" not in masked
@@ -159,7 +161,7 @@ class TestCacheRateLimiterAndObservability:
 
 
 class TestAppIntegration:
-    @patch("llm_client.get_http_session")
+    @patch("api.core.llm_client.get_http_session")
     def test_full_interview_flow_validation_and_undo(
         self, mock_get_session, monkeypatch
     ):
@@ -201,18 +203,20 @@ class TestAppIntegration:
         assert at.session_state["step"] == 1
         assert len(at.error) >= 2
 
-        # Fill valid form and submit -> transitions to Step 2
+        # Fill all required fields and submit -> transitions to Step 2
+        by_label(at.text_input, "Full Name").input("Alex").run()
         by_label(at.text_input, "Email").input("alex@example.com").run()
         by_label(at.text_input, "Desired Position").input("Backend Engineer").run()
         by_label(at.text_area, "Tech Stack").input("Python, FastAPI, Redis").run()
         by_label(at.button, "Generate Interview Questions").click().run()
         assert not at.exception
+        assert not [e.value for e in at.error]
         assert at.session_state["step"] == 2
         assert "Implement LRU cache" in at.session_state["questions"]
 
 
 class TestVercelFastAPIIntegration:
-    @patch("llm_client.get_http_session")
+    @patch("api.core.llm_client.get_http_session")
     def test_api_health_config_and_generation_endpoints(
         self, mock_get_session, monkeypatch
     ):

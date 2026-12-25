@@ -11,10 +11,10 @@ from typing import Optional
 import requests
 from requests.adapters import HTTPAdapter
 
-from cache import response_cache
-from feature_flags import is_cache_enabled
-from logging_config import get_logger, new_request_id
-from observability import latency_tracker
+from api.core.cache import response_cache
+from api.core.feature_flags import is_cache_enabled
+from api.core.logging_config import get_logger, new_request_id
+from api.core.observability import latency_tracker
 
 logger = get_logger("hirex.llm")
 
