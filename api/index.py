@@ -1,21 +1,21 @@
-"""Vercel-compatible FastAPI serverless entrypoint for HireX."""
+"""Vercel-native serverless API handler for HireX."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
-from typing import Optional
-
-from dotenv import load_dotenv
-from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from typing import Any, Optional
+from urllib.parse import urlparse
 
 ROOT_DIR = str(Path(__file__).resolve().parent.parent)
 if ROOT_DIR not in sys.path:
     sys.path.insert(0, ROOT_DIR)
+
+from dotenv import load_dotenv  # noqa: E402
 
 from api.core.cache import response_cache  # noqa: E402
 from api.core.feature_flags import (  # noqa: E402
@@ -46,60 +46,34 @@ logger = get_logger("hirex.api")
 EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 PHONE_PATTERN = re.compile(r"^[+\d\s().-]{7,20}$")
 
-app = FastAPI(title="HireX API", version=os.getenv("APP_VERSION", "1.0.0"))
 
-
-class CandidateRequest(BaseModel):
-    name: str = Field(..., min_length=1, max_length=120)
-    email: str = Field(..., min_length=3, max_length=254)
-    phone: str = Field("", max_length=30)
-    experience: int = Field(2, ge=0, le=50)
-    position: str = Field("", max_length=120)
-    location: str = Field("", max_length=120)
-    tech_stack: str = Field(..., min_length=1, max_length=1000)
-    model: Optional[str] = None
-    bypass_cache: bool = False
-
-
-class SolutionRequest(BaseModel):
-    tech_stack: str = Field(..., min_length=1, max_length=1000)
-    experience: int = Field(2, ge=0, le=50)
-    position: str = Field("", max_length=120)
-    questions: str = Field(..., min_length=1, max_length=8000)
-    model: Optional[str] = None
-    bypass_cache: bool = False
-
-
-class ThinkingRequest(BaseModel):
-    tech_stack: str = Field(..., min_length=1, max_length=1000)
-    experience: int = Field(2, ge=0, le=50)
-    position: str = Field("", max_length=120)
-    model: Optional[str] = None
-    bypass_cache: bool = False
-
-
-def _client_key(request: Request) -> str:
-    forwarded = request.headers.get("x-forwarded-for", "")
+def _client_key(headers: dict[str, str], client_ip: str = "anonymous") -> str:
+    forwarded = headers.get("x-forwarded-for", "")
     if forwarded:
         return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "anonymous"
+    return client_ip
 
 
-def _validate_candidate(body: CandidateRequest) -> dict[str, str]:
+def _validate_candidate(body: dict[str, Any]) -> dict[str, str]:
     errors: dict[str, str] = {}
-    if not body.name.strip():
+    name = str(body.get("name", "")).strip()
+    email = str(body.get("email", "")).strip()
+    phone = str(body.get("phone", "")).strip()
+    tech_stack = str(body.get("tech_stack", "")).strip()
+
+    if not name:
         errors["name"] = "Full Name is required."
-    if not EMAIL_PATTERN.match(body.email.strip()):
+    if not email or not EMAIL_PATTERN.match(email):
         errors["email"] = "Enter a valid email address."
-    if body.phone.strip() and not PHONE_PATTERN.match(body.phone.strip()):
+    if phone and not PHONE_PATTERN.match(phone):
         errors["phone"] = "Enter a valid phone number."
-    if not body.tech_stack.strip():
+    if not tech_stack:
         errors["tech_stack"] = "Tech Stack is required."
     return errors
 
 
 def _run_llm(
-    request: Request,
+    client_id: str,
     prompt: str,
     *,
     model: Optional[str],
@@ -107,17 +81,17 @@ def _run_llm(
     bypass_cache: bool,
     api_key_override: Optional[str],
     idempotency_key: Optional[str],
-) -> tuple[str, str]:
+) -> tuple[int, dict[str, Any], dict[str, str]]:
     req_id = new_request_id()
     if is_rate_limit_enabled():
         try:
-            rate_limiter.check_and_consume(_client_key(request))
+            rate_limiter.check_and_consume(client_id)
         except RateLimitExceeded as exc:
-            raise HTTPException(
-                status_code=429,
-                detail=str(exc),
-                headers={"Retry-After": str(exc.retry_after_seconds)},
-            ) from exc
+            return (
+                429,
+                {"detail": str(exc)},
+                {"Retry-After": str(exc.retry_after_seconds)},
+            )
 
     resolved_model = (model or os.getenv("GROQ_MODEL") or DEFAULT_MODEL).strip()
     try:
@@ -129,140 +103,192 @@ def _run_llm(
             bypass_cache=bypass_cache,
             idempotency_key=idempotency_key,
         )
-        return content, req_id
+        return 200, {"content": content, "request_id": req_id}, {}
     except CircuitBreakerOpenError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return 503, {"detail": str(exc)}, {}
     except LLMError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
+        return 502, {"detail": str(exc)}, {}
 
 
-@app.get("/api/health")
-@app.get("/api/healthz")
-@app.get("/api/readyz")
-def health() -> JSONResponse:
-    return JSONResponse(
-        {
-            "status": "ok",
-            "environment": os.getenv("APP_ENV", "production"),
-            "latency": latency_tracker.snapshot(),
-        }
-    )
+def handle_api_request(
+    method: str,
+    raw_path: str,
+    headers: dict[str, str],
+    raw_body: bytes = b"",
+    client_ip: str = "anonymous",
+) -> tuple[int, dict[str, Any], dict[str, str]]:
+    """Pure request router for HireX API (used by Vercel handler and tests)."""
+    path = urlparse(raw_path).path.rstrip("/")
+    lower_headers = {k.lower(): v for k, v in headers.items()}
 
+    if method == "GET":
+        if path in {"/api/health", "/api/healthz", "/api/readyz"}:
+            return (
+                200,
+                {
+                    "status": "ok",
+                    "environment": os.getenv("APP_ENV", "production"),
+                    "latency": latency_tracker.snapshot(),
+                },
+                {},
+            )
+        if path == "/api/config":
+            has_server_key = bool(
+                (os.getenv("GROQ_API_KEY") or os.getenv("APII") or "").strip()
+            )
+            return (
+                200,
+                {
+                    "models": AVAILABLE_MODELS,
+                    "default_model": os.getenv("GROQ_MODEL", DEFAULT_MODEL),
+                    "server_key_configured": has_server_key,
+                    "features": {
+                        "thinking_questions": is_thinking_questions_enabled(),
+                        "markdown_export": is_markdown_export_enabled(),
+                    },
+                },
+                {},
+            )
+        return 404, {"detail": "Not found"}, {}
 
-@app.get("/api/config")
-def get_config() -> JSONResponse:
-    has_server_key = bool(
-        (os.getenv("GROQ_API_KEY") or os.getenv("APII") or "").strip()
-    )
-    return JSONResponse(
-        {
-            "models": AVAILABLE_MODELS,
-            "default_model": os.getenv("GROQ_MODEL", DEFAULT_MODEL),
-            "server_key_configured": has_server_key,
-            "features": {
-                "thinking_questions": is_thinking_questions_enabled(),
-                "markdown_export": is_markdown_export_enabled(),
-            },
-        }
-    )
+    if method != "POST":
+        return 405, {"detail": "Method not allowed"}, {}
 
+    try:
+        body = json.loads(raw_body.decode("utf-8") or "{}")
+        if not isinstance(body, dict):
+            return 400, {"detail": "JSON object expected"}, {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return 400, {"detail": "Invalid JSON body"}, {}
 
-@app.post("/api/questions")
-def create_questions(
-    body: CandidateRequest,
-    request: Request,
-    x_groq_api_key: Optional[str] = Header(default=None),
-    x_idempotency_key: Optional[str] = Header(default=None),
-) -> JSONResponse:
-    errors = _validate_candidate(body)
-    if errors:
-        raise HTTPException(status_code=422, detail={"field_errors": errors})
+    api_key_override = lower_headers.get("x-groq-api-key") or None
+    idempotency_key = lower_headers.get("x-idempotency-key") or None
+    client_id = _client_key(lower_headers, client_ip)
+    model = (
+        str(body.get("model") or "") or os.getenv("GROQ_MODEL") or DEFAULT_MODEL
+    ).strip()
+    bypass_cache = bool(body.get("bypass_cache", False))
 
-    model = (body.model or os.getenv("GROQ_MODEL") or DEFAULT_MODEL).strip()
-    prompt = generate_question_only_prompt(
-        body.tech_stack.strip(), body.experience, body.position.strip()
-    )
-    cache_key = response_cache.make_key(
-        "questions",
-        model,
-        body.tech_stack.strip().lower(),
-        str(body.experience),
-        body.position.strip().lower(),
-    )
-    content, req_id = _run_llm(
-        request,
-        prompt,
-        model=model,
-        cache_key=cache_key,
-        bypass_cache=body.bypass_cache,
-        api_key_override=x_groq_api_key,
-        idempotency_key=x_idempotency_key,
-    )
-    return JSONResponse({"questions": content, "request_id": req_id})
+    if path == "/api/questions":
+        errors = _validate_candidate(body)
+        if errors:
+            return 422, {"detail": {"field_errors": errors}}, {}
 
-
-@app.post("/api/solutions")
-def create_solutions(
-    body: SolutionRequest,
-    request: Request,
-    x_groq_api_key: Optional[str] = Header(default=None),
-    x_idempotency_key: Optional[str] = Header(default=None),
-) -> JSONResponse:
-    model = (body.model or os.getenv("GROQ_MODEL") or DEFAULT_MODEL).strip()
-    prompt = generate_solution_only_prompt(
-        body.tech_stack.strip(),
-        body.experience,
-        body.questions.strip(),
-        body.position.strip(),
-    )
-    cache_key = response_cache.make_key(
-        "solutions",
-        model,
-        body.tech_stack.strip().lower(),
-        str(body.experience),
-        body.questions.strip(),
-    )
-    content, req_id = _run_llm(
-        request,
-        prompt,
-        model=model,
-        cache_key=cache_key,
-        bypass_cache=body.bypass_cache,
-        api_key_override=x_groq_api_key,
-        idempotency_key=x_idempotency_key,
-    )
-    return JSONResponse({"solutions": content, "request_id": req_id})
-
-
-@app.post("/api/thinking")
-def create_thinking_questions(
-    body: ThinkingRequest,
-    request: Request,
-    x_groq_api_key: Optional[str] = Header(default=None),
-    x_idempotency_key: Optional[str] = Header(default=None),
-) -> JSONResponse:
-    if not is_thinking_questions_enabled():
-        raise HTTPException(
-            status_code=403, detail="Thinking questions feature is disabled."
+        tech_stack = str(body["tech_stack"]).strip()
+        experience = int(body.get("experience", 2))
+        position = str(body.get("position", "")).strip()
+        prompt = generate_question_only_prompt(tech_stack, experience, position)
+        cache_key = response_cache.make_key(
+            "questions", model, tech_stack.lower(), str(experience), position.lower()
         )
-    model = (body.model or os.getenv("GROQ_MODEL") or DEFAULT_MODEL).strip()
-    prompt = generate_thinking_prompt(
-        body.tech_stack.strip(), body.experience, body.position.strip()
-    )
-    cache_key = response_cache.make_key(
-        "thinking",
-        model,
-        body.tech_stack.strip().lower(),
-        str(body.experience),
-        body.position.strip().lower(),
-    )
-    content, req_id = _run_llm(
-        request,
-        prompt,
-        model=model,
-        cache_key=cache_key,
-        bypass_cache=body.bypass_cache,
-        api_key_override=x_groq_api_key,
-        idempotency_key=x_idempotency_key,
-    )
-    return JSONResponse({"thinking_questions": content, "request_id": req_id})
+        status, payload, extra_headers = _run_llm(
+            client_id,
+            prompt,
+            model=model,
+            cache_key=cache_key,
+            bypass_cache=bypass_cache,
+            api_key_override=api_key_override,
+            idempotency_key=idempotency_key,
+        )
+        if status == 200:
+            payload = {
+                "questions": payload["content"],
+                "request_id": payload["request_id"],
+            }
+        return status, payload, extra_headers
+
+    if path == "/api/solutions":
+        tech_stack = str(body.get("tech_stack", "")).strip()
+        questions = str(body.get("questions", "")).strip()
+        if not tech_stack or not questions:
+            return 422, {"detail": "tech_stack and questions are required."}, {}
+
+        experience = int(body.get("experience", 2))
+        position = str(body.get("position", "")).strip()
+        prompt = generate_solution_only_prompt(
+            tech_stack, experience, questions, position
+        )
+        cache_key = response_cache.make_key(
+            "solutions", model, tech_stack.lower(), str(experience), questions
+        )
+        status, payload, extra_headers = _run_llm(
+            client_id,
+            prompt,
+            model=model,
+            cache_key=cache_key,
+            bypass_cache=bypass_cache,
+            api_key_override=api_key_override,
+            idempotency_key=idempotency_key,
+        )
+        if status == 200:
+            payload = {
+                "solutions": payload["content"],
+                "request_id": payload["request_id"],
+            }
+        return status, payload, extra_headers
+
+    if path == "/api/thinking":
+        if not is_thinking_questions_enabled():
+            return 403, {"detail": "Thinking questions feature is disabled."}, {}
+        tech_stack = str(body.get("tech_stack", "")).strip()
+        if not tech_stack:
+            return 422, {"detail": "tech_stack is required."}, {}
+
+        experience = int(body.get("experience", 2))
+        position = str(body.get("position", "")).strip()
+        prompt = generate_thinking_prompt(tech_stack, experience, position)
+        cache_key = response_cache.make_key(
+            "thinking", model, tech_stack.lower(), str(experience), position.lower()
+        )
+        status, payload, extra_headers = _run_llm(
+            client_id,
+            prompt,
+            model=model,
+            cache_key=cache_key,
+            bypass_cache=bypass_cache,
+            api_key_override=api_key_override,
+            idempotency_key=idempotency_key,
+        )
+        if status == 200:
+            payload = {
+                "thinking_questions": payload["content"],
+                "request_id": payload["request_id"],
+            }
+        return status, payload, extra_headers
+
+    return 404, {"detail": "Not found"}, {}
+
+
+class handler(BaseHTTPRequestHandler):
+    """Vercel Python serverless entrypoint."""
+
+    def _send_json(
+        self, status: int, payload: dict[str, Any], extra_headers: dict[str, str]
+    ) -> None:
+        raw = json.dumps(payload).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        for k, v in extra_headers.items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def _handle(self, method: str) -> None:
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+            body = self.rfile.read(length) if length > 0 else b""
+            client_ip = self.client_address[0] if self.client_address else "anonymous"
+            status, payload, extra_headers = handle_api_request(
+                method, self.path, dict(self.headers), body, client_ip
+            )
+            self._send_json(status, payload, extra_headers)
+        except Exception as exc:
+            logger.error(f"Unhandled API error: {exc}", extra={"event": "api_error"})
+            self._send_json(500, {"detail": "Internal server error"}, {})
+
+    def do_GET(self) -> None:
+        self._handle("GET")
+
+    def do_POST(self) -> None:
+        self._handle("POST")

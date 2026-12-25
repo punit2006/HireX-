@@ -215,14 +215,14 @@ class TestAppIntegration:
         assert "Implement LRU cache" in at.session_state["questions"]
 
 
-class TestVercelFastAPIIntegration:
+class TestVercelAPIIntegration:
     @patch("api.core.llm_client.get_http_session")
     def test_api_health_config_and_generation_endpoints(
         self, mock_get_session, monkeypatch
     ):
-        from fastapi.testclient import TestClient
+        import json
 
-        from api.index import app as fastapi_app
+        from api.index import handle_api_request
 
         monkeypatch.setenv("GROQ_API_KEY", "test_key")
         llm_client.llm_circuit_breaker.reset()
@@ -239,49 +239,61 @@ class TestVercelFastAPIIntegration:
         mock_session.post.return_value = mock_response
         mock_get_session.return_value = mock_session
 
-        client = TestClient(fastapi_app)
+        status, health, _ = handle_api_request("GET", "/api/health", {})
+        assert status == 200
+        assert health["status"] == "ok"
 
-        health = client.get("/api/health")
-        assert health.status_code == 200
-        assert health.json()["status"] == "ok"
+        status, cfg, _ = handle_api_request("GET", "/api/config", {})
+        assert status == 200
+        assert cfg["server_key_configured"] is True
 
-        cfg = client.get("/api/config")
-        assert cfg.status_code == 200
-        assert cfg.json()["server_key_configured"] is True
-
-        bad = client.post(
+        status, _, _ = handle_api_request(
+            "POST",
             "/api/questions",
-            json={"name": "Alex", "email": "not-an-email", "tech_stack": "Python"},
+            {},
+            json.dumps(
+                {"name": "Alex", "email": "not-an-email", "tech_stack": "Python"}
+            ).encode(),
         )
-        assert bad.status_code == 422
+        assert status == 422
 
-        ok = client.post(
+        status, ok, _ = handle_api_request(
+            "POST",
             "/api/questions",
-            json={
-                "name": "Alex",
-                "email": "alex@example.com",
-                "experience": 4,
-                "position": "Backend Engineer",
-                "tech_stack": "Python, FastAPI",
-            },
+            {},
+            json.dumps(
+                {
+                    "name": "Alex",
+                    "email": "alex@example.com",
+                    "experience": 4,
+                    "position": "Backend Engineer",
+                    "tech_stack": "Python, FastAPI",
+                }
+            ).encode(),
         )
-        assert ok.status_code == 200
-        assert "Build a rate limiter" in ok.json()["questions"]
+        assert status == 200
+        assert "Build a rate limiter" in ok["questions"]
 
-        sol = client.post(
+        status, sol, _ = handle_api_request(
+            "POST",
             "/api/solutions",
-            json={
-                "tech_stack": "Python, FastAPI",
-                "experience": 4,
-                "questions": ok.json()["questions"],
-            },
+            {},
+            json.dumps(
+                {
+                    "tech_stack": "Python, FastAPI",
+                    "experience": 4,
+                    "questions": ok["questions"],
+                }
+            ).encode(),
         )
-        assert sol.status_code == 200
-        assert "solutions" in sol.json()
+        assert status == 200
+        assert "solutions" in sol
 
-        think = client.post(
+        status, think, _ = handle_api_request(
+            "POST",
             "/api/thinking",
-            json={"tech_stack": "Python, FastAPI", "experience": 4},
+            {},
+            json.dumps({"tech_stack": "Python, FastAPI", "experience": 4}).encode(),
         )
-        assert think.status_code == 200
-        assert "thinking_questions" in think.json()
+        assert status == 200
+        assert "thinking_questions" in think
