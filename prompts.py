@@ -1,35 +1,41 @@
-with open("prompts.py", "w") as f:
-  f.write('''def get_intro_prompt():
-    return """👋 Welcome to **HireX** – your smart AI Hiring Assistant!
-We're here to generate technical interview questions tailored to your skills and experience.
-Let’s get started with a few quick details."""
+"""Prompt templates for HireX interview question generation."""
 
-ef get_intro_prompt():
-    return """👋 Welcome to **HireX** – your smart AI Hiring Assistant!
-We're here to generate technical interview questions tailored to your skills and experience.
-Let’s get started with a few quick details."""
 
-def get_info_prompt():
-    return """
-Please fill out the following details to help us customize your interview questions:
-1. Full Name
-2. Email
-3. Phone Number
-4. Years of Experience
-5. Desired Position(s)
-6. Current Location
-7. Your Tech Stack (comma-separated)
-"""
+def get_intro_prompt() -> str:
+    """Return the welcome message shown on the landing step."""
+    return (
+        "👋 Welcome to **HireX** – your smart AI Hiring Assistant!\n\n"
+        "We generate technical coding and open-ended interview questions "
+        "tailored to a candidate's skills, role, and experience level.\n\n"
+        "Click **Start** below to enter candidate details."
+    )
 
-def generate_question_only_prompt(tech_stack, experience):
-    return f"""
-Generate 5 **technical coding interview questions only** (no answers) for someone with {experience} years of experience in the following tech stack:
+
+def get_info_prompt() -> str:
+    """Return instructions for the candidate details form."""
+    return (
+        "Please fill out the following details to customize the interview questions:\n"
+        "- **Full Name**, **Email**, **Years of Experience**, and **Tech Stack** are required.\n"
+        "- **Desired Position(s)**, **Phone Number**, and **Current Location** help add context."
+    )
+
+
+def generate_question_only_prompt(
+    tech_stack: str, experience: str | int | float, position: str = ""
+) -> str:
+    """Build the prompt to generate 5 technical coding interview questions."""
+    role_context = f" targeting a **{position}** role" if position.strip() else ""
+    return f"""You are a senior technical interviewer.
+
+Generate 5 **technical coding interview questions only** (no answers) for a candidate
+with {experience} years of experience{role_context} in the following tech stack:
 
 {tech_stack}
 
-The questions should test coding ability — logic, implementation, algorithms, or systems — using the mentioned technologies.
+The questions should test practical coding ability — logic, implementation, algorithms,
+data structures, or system design — tailored to the listed technologies and experience.
 
-Respond only in this format:
+Respond only in this numbered format:
 1. **Question:** ...
 2. **Question:** ...
 3. **Question:** ...
@@ -37,36 +43,52 @@ Respond only in this format:
 5. **Question:** ...
 """
 
-def generate_solution_only_prompt(tech_stack, experience, questions):
-    return f"""
-You are an AI coding interview assistant.
 
-Generate answers to the following 5 coding interview questions for someone with {experience} years of experience in:
+def generate_solution_only_prompt(
+    tech_stack: str,
+    experience: str | int | float,
+    questions: str,
+    position: str = "",
+) -> str:
+    """Build the prompt to generate code solutions and explanations for the 5 questions."""
+    role_context = f" targeting a **{position}** role" if position.strip() else ""
+    return f"""You are an expert AI coding interview assistant.
+
+Provide detailed solutions to the following 5 coding interview questions for a candidate
+with {experience} years of experience{role_context} in:
 
 Tech Stack: {tech_stack}
 
 Each answer must include:
-- ✅ Complete, executable code in the tech stack mentioned
-- ✅ Brief explanation of what the code does and why
+- Complete, clean, executable code using the relevant language/technology from the tech stack
+- Brief explanation of the approach, time/space complexity (where relevant), and why it works
 
 Questions:
 {questions}
 
-Format:
+Respond in this numbered format:
 1. **Answer:**
-```{tech_stack.lower()}
-# your code here
+```
+# code here
+```
+**Explanation:** ...
 
-Respond in this format:
-1. **Answer:** ...
 2. **Answer:** ...
 3. **Answer:** ...
 4. **Answer:** ...
 5. **Answer:** ...
 """
 
-def generate_thinking_prompt(tech_stack, experience):
-    return f"""
-Generate 5 advanced or creative "thinking" (open-ended, discussion) interview questions for someone with {experience} years of experience in {tech_stack}.
-Number and return questions only, without answers.
-"""''')
+
+def generate_thinking_prompt(
+    tech_stack: str, experience: str | int | float, position: str = ""
+) -> str:
+    """Build the prompt to generate 5 open-ended architectural/thinking questions."""
+    role_context = f" for a **{position}** role" if position.strip() else ""
+    return f"""You are a principal engineer conducting a technical discussion.
+
+Generate 5 advanced, open-ended "thinking" interview questions{role_context}
+for a candidate with {experience} years of experience in {tech_stack}.
+Focus on architecture, trade-offs, debugging, scalability, and real-world engineering judgment.
+Return numbered questions only, without answers.
+"""

@@ -1,0 +1,278 @@
+"""Unit and integration tests for HireX."""
+
+from unittest.mock import MagicMock, patch
+
+import pytest
+import requests
+
+import llm_client
+import prompts
+from cache import ResponseCache
+from logging_config import redact_sensitive
+from observability import LatencyTracker
+from rate_limiter import RateLimitExceeded, SlidingWindowRateLimiter
+
+
+class TestPrompts:
+    def test_intro_and_info_prompts_non_empty(self):
+        assert "HireX" in prompts.get_intro_prompt()
+        assert "Tech Stack" in prompts.get_info_prompt()
+
+    def test_question_prompt_includes_stack_experience_and_position(self):
+        prompt = prompts.generate_question_only_prompt(
+            "Python, FastAPI", 4, "Backend Engineer"
+        )
+        assert "Python, FastAPI" in prompt
+        assert "4 years" in prompt
+        assert "Backend Engineer" in prompt
+
+    def test_solution_prompt_has_balanced_code_fences(self):
+        prompt = prompts.generate_solution_only_prompt(
+            "Python", 3, "1. **Question:** Reverse a list."
+        )
+        assert "Reverse a list." in prompt
+        assert prompt.count("```") % 2 == 0
+
+    def test_thinking_prompt_includes_context(self):
+        prompt = prompts.generate_thinking_prompt(
+            "React, TypeScript", 5, "Frontend Lead"
+        )
+        assert "React, TypeScript" in prompt
+        assert "5 years" in prompt
+        assert "Frontend Lead" in prompt
+
+
+class TestLLMClient:
+    def setup_method(self):
+        llm_client.llm_circuit_breaker.reset()
+        llm_client.response_cache.clear()
+
+    def test_resolve_api_key_precedence(self, monkeypatch):
+        monkeypatch.setenv("GROQ_API_KEY", "groq_key")
+        monkeypatch.setenv("APII", "legacy_key")
+
+        assert llm_client.resolve_api_key("override_key") == "override_key"
+        assert llm_client.resolve_api_key() == "groq_key"
+
+        monkeypatch.delenv("GROQ_API_KEY")
+        assert llm_client.resolve_api_key() == "legacy_key"
+
+    def test_resolve_api_key_missing_raises(self, monkeypatch):
+        monkeypatch.delenv("GROQ_API_KEY", raising=False)
+        monkeypatch.delenv("APII", raising=False)
+        with pytest.raises(llm_client.LLMError, match="Missing Groq API key"):
+            llm_client.resolve_api_key()
+
+    @patch("llm_client.get_http_session")
+    def test_query_llm_success_and_cache_hit(self, mock_get_session, monkeypatch):
+        monkeypatch.setenv("GROQ_API_KEY", "test_key")
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "choices": [{"message": {"content": "1. **Question:** Test?"}}]
+        }
+        mock_session = MagicMock()
+        mock_session.post.return_value = mock_response
+        mock_get_session.return_value = mock_session
+
+        result = llm_client.query_llm("Hello", cache_key="hirex:test:1")
+        assert result == "1. **Question:** Test?"
+        assert mock_session.post.call_count == 1
+        _, kwargs = mock_session.post.call_args
+        assert kwargs["headers"]["Authorization"] == "Bearer test_key"
+        assert kwargs["timeout"] == (5.0, 30.0)
+        assert "X-Idempotency-Key" in kwargs["headers"]
+
+        # Second call with same cache_key should hit cache without HTTP call
+        cached = llm_client.query_llm("Hello", cache_key="hirex:test:1")
+        assert cached == "1. **Question:** Test?"
+        assert mock_session.post.call_count == 1
+
+    @patch("llm_client.get_http_session")
+    def test_query_llm_http_error(self, mock_get_session, monkeypatch):
+        monkeypatch.setenv("GROQ_API_KEY", "bad_key")
+        mock_response = MagicMock()
+        mock_response.status_code = 401
+        mock_response.json.return_value = {"error": {"message": "Invalid API Key"}}
+        mock_response.raise_for_status.side_effect = requests.exceptions.HTTPError(
+            response=mock_response
+        )
+        mock_session = MagicMock()
+        mock_session.post.return_value = mock_response
+        mock_get_session.return_value = mock_session
+
+        with pytest.raises(llm_client.LLMError, match="401.*Invalid API Key"):
+            llm_client.query_llm("Hello")
+
+    @patch("llm_client.time.sleep", return_value=None)
+    @patch("llm_client.get_http_session")
+    def test_query_llm_circuit_breaker_opens(
+        self, mock_get_session, _mock_sleep, monkeypatch
+    ):
+        monkeypatch.setenv("GROQ_API_KEY", "test_key")
+        mock_session = MagicMock()
+        mock_session.post.side_effect = requests.exceptions.Timeout("timed out")
+        mock_get_session.return_value = mock_session
+
+        for _ in range(5):
+            with pytest.raises(llm_client.LLMError, match="Network error"):
+                llm_client.query_llm("Hello", max_retries=0)
+
+        with pytest.raises(llm_client.CircuitBreakerOpenError):
+            llm_client.query_llm("Hello", max_retries=0)
+
+
+class TestCacheRateLimiterAndObservability:
+    def test_in_memory_cache_set_get_and_clear(self):
+        cache = ResponseCache(ttl_seconds=60)
+        key = cache.make_key("q", "python", "3")
+        assert cache.get(key) is None
+        cache.set(key, "cached-output")
+        assert cache.get(key) == "cached-output"
+        cache.clear()
+        assert cache.get(key) is None
+
+    def test_rate_limiter_enforces_quota(self):
+        limiter = SlidingWindowRateLimiter(max_requests=2, window_seconds=60)
+        limiter.check_and_consume("sess-1")
+        limiter.check_and_consume("sess-1")
+        with pytest.raises(RateLimitExceeded) as exc:
+            limiter.check_and_consume("sess-1")
+        assert exc.value.retry_after_seconds >= 1
+
+    def test_log_redaction_masks_secrets_and_emails(self):
+        raw = "Authorization: Bearer abc.def.ghi key=gsk_1234567890abcdef user=alex@example.com"
+        masked = redact_sensitive(raw)
+        assert "abc.def.ghi" not in masked
+        assert "gsk_1234567890abcdef" not in masked
+        assert "alex@example.com" not in masked
+
+    def test_latency_tracker_p95(self):
+        tracker = LatencyTracker(maxlen=100)
+        for ms in range(10, 210, 10):
+            tracker.record(float(ms))
+        snap = tracker.snapshot()
+        assert snap["count"] == 20
+        assert snap["p50_ms"] is not None
+        assert snap["p95_ms"] >= snap["p50_ms"]
+
+
+class TestAppIntegration:
+    @patch("llm_client.get_http_session")
+    def test_full_interview_flow_validation_and_undo(
+        self, mock_get_session, monkeypatch
+    ):
+        from streamlit.testing.v1 import AppTest
+
+        monkeypatch.setenv("GROQ_API_KEY", "test_key")
+        llm_client.llm_circuit_breaker.reset()
+        llm_client.response_cache.clear()
+
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "choices": [
+                {"message": {"content": "1. **Question:** Implement LRU cache."}}
+            ]
+        }
+        mock_session = MagicMock()
+        mock_session.post.return_value = mock_response
+        mock_get_session.return_value = mock_session
+
+        # Step 0: Welcome
+        at = AppTest.from_file("app.py").run()
+        assert not at.exception
+        assert at.session_state["step"] == 0
+
+        # Transition to Step 1
+        at.button[0].click().run()
+        assert not at.exception
+        assert at.session_state["step"] == 1
+
+        # Submit invalid form -> stays on Step 1 with inline errors
+        at.text_input[0].input("Alex").run()
+        at.text_input[1].input("invalid-email").run()
+        at.button[0].click().run()
+        assert at.session_state["step"] == 1
+        assert len(at.error) >= 2
+
+        # Fill valid form and submit -> transitions to Step 2
+        at.text_input[1].input("alex@example.com").run()
+        at.text_input[3].input("Backend Engineer").run()
+        at.text_area[0].input("Python, FastAPI, Redis").run()
+        at.button[0].click().run()
+        assert not at.exception
+        assert at.session_state["step"] == 2
+        assert "Implement LRU cache" in at.session_state["questions"]
+
+
+class TestVercelFastAPIIntegration:
+    @patch("llm_client.get_http_session")
+    def test_api_health_config_and_generation_endpoints(
+        self, mock_get_session, monkeypatch
+    ):
+        from fastapi.testclient import TestClient
+
+        from api.index import app as fastapi_app
+
+        monkeypatch.setenv("GROQ_API_KEY", "test_key")
+        llm_client.llm_circuit_breaker.reset()
+        llm_client.response_cache.clear()
+
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "choices": [
+                {"message": {"content": "1. **Question:** Build a rate limiter."}}
+            ]
+        }
+        mock_session = MagicMock()
+        mock_session.post.return_value = mock_response
+        mock_get_session.return_value = mock_session
+
+        client = TestClient(fastapi_app)
+
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.json()["status"] == "ok"
+
+        cfg = client.get("/api/config")
+        assert cfg.status_code == 200
+        assert cfg.json()["server_key_configured"] is True
+
+        bad = client.post(
+            "/api/questions",
+            json={"name": "Alex", "email": "not-an-email", "tech_stack": "Python"},
+        )
+        assert bad.status_code == 422
+
+        ok = client.post(
+            "/api/questions",
+            json={
+                "name": "Alex",
+                "email": "alex@example.com",
+                "experience": 4,
+                "position": "Backend Engineer",
+                "tech_stack": "Python, FastAPI",
+            },
+        )
+        assert ok.status_code == 200
+        assert "Build a rate limiter" in ok.json()["questions"]
+
+        sol = client.post(
+            "/api/solutions",
+            json={
+                "tech_stack": "Python, FastAPI",
+                "experience": 4,
+                "questions": ok.json()["questions"],
+            },
+        )
+        assert sol.status_code == 200
+        assert "solutions" in sol.json()
+
+        think = client.post(
+            "/api/thinking",
+            json={"tech_stack": "Python, FastAPI", "experience": 4},
+        )
+        assert think.status_code == 200
+        assert "thinking_questions" in think.json()
